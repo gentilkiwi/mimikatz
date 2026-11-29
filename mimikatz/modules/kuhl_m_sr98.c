@@ -249,8 +249,8 @@ NTSTATUS kuhl_m_sr98_nedap(int argc, wchar_t * argv[])
 	PCWCHAR szNumber;
 	UCHAR SubType, i;
 	USHORT CustomerCode;
-	ULONG Number, blocks[5];
-	BOOLEAN isLong = kull_m_string_args_byName(argc, argv, L"long", NULL, NULL);
+	ULONG Number, MaxCustomerCode, MaxCardNumber, blocks[5];
+	BOOLEAN isSixDigits, isLong = (kull_m_string_args_byName(argc, argv, L"long", NULL, NULL) != FALSE);
 
 	kprintf(L"\nNedap XS encoder\n\n");
 	kull_m_string_args_byName(argc, argv, L"sub", &szNumber, L"5");
@@ -258,11 +258,14 @@ NTSTATUS kuhl_m_sr98_nedap(int argc, wchar_t * argv[])
 	if(Number < 0x10)
 	{
 		SubType = (UCHAR) Number;
+		isSixDigits = (SubType >= 8) && (SubType <= 11);
+		MaxCustomerCode = isSixDigits ? 0xff : 0xfff;
+		MaxCardNumber = isSixDigits ? 999999 : 99999;
 		kprintf(L" * SubType     : %hhu (0x%1x)\n", SubType, SubType);
 		if(kull_m_string_args_byName(argc, argv, L"cc", &szNumber, NULL))
 		{
 			Number = wcstoul(szNumber, NULL, 0);
-			if(Number < 0x1000)
+			if(Number <= MaxCustomerCode)
 			{
 				CustomerCode = (USHORT) Number;
 				kprintf(L" * CustomerCode: %hu (0x%03x)\n", CustomerCode, CustomerCode);
@@ -270,7 +273,7 @@ NTSTATUS kuhl_m_sr98_nedap(int argc, wchar_t * argv[])
 				{
 					Number = wcstoul(szNumber, NULL, 0);
 					kprintf(L" * CardNumber  : %u (0x%08x)\n", Number, Number);
-					if(Number > 0)
+					if((Number > 0) && (Number <= MaxCardNumber))
 					{
 						kuhl_m_sr98_nedap_blocks(blocks, isLong, SubType, CustomerCode, Number);
 						kprintf(L" * Nedap       : ");
@@ -279,11 +282,11 @@ NTSTATUS kuhl_m_sr98_nedap(int argc, wchar_t * argv[])
 						kprintf(L" (%s)\n", isLong ? L"long" : L"short");
 						kuhl_m_sr98_sendBlocks(blocks, isLong ? ARRAYSIZE(blocks) : (ARRAYSIZE(blocks) - 2));
 					}
-					else PRINT_ERROR(L"CardNumber (/cn) must be > 0 - it was %u (0x%08x)\n", Number, Number);
+					else PRINT_ERROR(L"CardNumber (/cn) must be in the [1;%u] range - it was %u (0x%08x)\n", MaxCardNumber, Number, Number);
 				}
 				else PRINT_ERROR(L"CardNumber (/cn) is needed\n");
 			}
-			else PRINT_ERROR(L"CustomerCode (/cc) must be in the [0;4096] range - it was %u (0x%08x)\n", Number, Number);
+			else PRINT_ERROR(L"CustomerCode (/cc) must be in the [0;%u] range - it was %u (0x%08x)\n", MaxCustomerCode, Number, Number);
 		}
 		else PRINT_ERROR(L"CustomerCode (/cc) is needed\n");
 	}
@@ -467,22 +470,28 @@ USHORT kuhl_m_sr98_crc16_ccitt_1021(const UCHAR *data, ULONG len)
 const UCHAR kuhl_m_sr98_nedap_translateTable[10] = {8, 2, 1, 12, 4, 5, 10, 13, 0, 9};
 void kuhl_m_sr98_nedap_blocks(ULONG blocks[5], BOOLEAN isLong, UCHAR SubType, USHORT CustomerCode, ULONG CardNumber)
 {
-	UCHAR r1, r2, r3, r4, r5, idxC1, idxC2, idxC3, idxC4, idxC5, i, tmp;
+	UCHAR r0, r1, r2, r3, r4, r5, idxC0, idxC1, idxC2, idxC3, idxC4, idxC5, i, tmp, buffer[5];
 	USHORT checksum;
 	ULONGLONG uBuffer, t;
+	BOOLEAN isSixDigits = (SubType >= 8) && (SubType <= 11);
 
-	r1 = (UCHAR) (CardNumber / 10000);
+	r0 = isSixDigits ? (UCHAR) (CardNumber / 100000) : 0;
+	r1 = (UCHAR) ((CardNumber % 100000) / 10000);
 	r2 = (UCHAR) ((CardNumber % 10000) / 1000);
 	r3 = (UCHAR) ((CardNumber % 1000) / 100);
 	r4 = (UCHAR) ((CardNumber % 100) / 10);
 	r5 = (UCHAR) (CardNumber % 10);
-	idxC1 = (r1 + (CustomerCode & 7) + 7) % 10;
+	idxC0 = (r0 + (CustomerCode & 7) + 7) % 10;
+	idxC1 = isSixDigits ? (idxC0 + 1 + r1) % 10 : (r1 + (CustomerCode & 7) + 7) % 10;
 	idxC2 = (idxC1 + 1 + r2) % 10;
 	idxC3 = (idxC2 + 1 + r3) % 10;
 	idxC4 = (idxC3 + 1 + r4) % 10;
 	idxC5 = (idxC4 + 1 + r5) % 10;
 
-	uBuffer = ((ULONGLONG) (0xc0 | (SubType & 0x0f)) << 32) | ((ULONGLONG) (CustomerCode & 0x0fff) << 20) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC1] << 16) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC2] << 12) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC3] << 8) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC4] << 4) | kuhl_m_sr98_nedap_translateTable[idxC5];
+	uBuffer = ((ULONGLONG) (0xc0 | (SubType & 0x0f)) << 32) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC1] << 16) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC2] << 12) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC3] << 8) | ((ULONGLONG) kuhl_m_sr98_nedap_translateTable[idxC4] << 4) | kuhl_m_sr98_nedap_translateTable[idxC5];
+	if(isSixDigits)
+		uBuffer |= ((ULONGLONG) ((CustomerCode & 0xf0) | kuhl_m_sr98_nedap_translateTable[idxC0]) << 24) | ((ULONGLONG) (CustomerCode & 0x0f) << 20);
+	else uBuffer |= (ULONGLONG) (CustomerCode & 0x0fff) << 20;
 	t = _byteswap_uint64(uBuffer) >> 24;
 	checksum = kuhl_m_sr98_crc16_ccitt_1021((const UCHAR *) &t, 5);
 	uBuffer <<= 16;
@@ -490,7 +499,7 @@ void kuhl_m_sr98_nedap_blocks(ULONG blocks[5], BOOLEAN isLong, UCHAR SubType, US
 	((PUCHAR) &uBuffer)[1] = (UCHAR) ((checksum & 0x00f0) << 0) | ((uBuffer >> 20) & 0x0f);
 	((PUCHAR) &uBuffer)[2] = (UCHAR) ((checksum & 0x0f00) >> 4) | ((uBuffer >> 24) & 0x0f);
 	((PUCHAR) &uBuffer)[3] = (UCHAR) ((checksum & 0xf000) >> 8) | ((uBuffer >> 28) & 0x0f);
-	for(i = 0, tmp = 1; i < ((sizeof(ULONGLONG) - 1) * 8); i++) // to check ? -1 ?
+	for(i = 0, tmp = 1; i < ((sizeof(ULONGLONG) - 1) * 8); i++)
 		tmp ^= (uBuffer >> i) & 1;
 	uBuffer <<= 1;
 	uBuffer |= 0xfe00000000000000 | tmp;
@@ -499,10 +508,13 @@ void kuhl_m_sr98_nedap_blocks(ULONG blocks[5], BOOLEAN isLong, UCHAR SubType, US
 	blocks[2] = (ULONG) uBuffer;
 	if(isLong)
 	{
-		uBuffer = ((ULONGLONG) ((r4 << 4) | r5) << 55) | ((ULONGLONG) ((r2 << 4) | r3) << 46) | ((ULONGLONG) r1 << 37) | ((ULONGLONG) C_FIXED0 << 28) | ((ULONGLONG) C_FIXED1 << 19) | ((ULONGLONG) C_UNK0 << 10) | ((ULONGLONG) C_UNK1 << 1);
-		for(i = 1, tmp = 0; i < (sizeof(ULONGLONG) * 8); i++)
-			tmp ^= (uBuffer >> i) & 1;
-		uBuffer |= tmp;
+		buffer[0] = (r4 << 4) | r5;
+		buffer[1] = (r2 << 4) | r3;
+		buffer[2] = (r0 << 4) | r1;
+		buffer[3] = C_FIXED0;
+		buffer[4] = C_FIXED1;
+		checksum = kuhl_m_sr98_crc16_ccitt_1021(buffer, sizeof(buffer));
+		uBuffer = ((ULONGLONG) buffer[0] << 55) | ((ULONGLONG) buffer[1] << 46) | ((ULONGLONG) buffer[2] << 37) | ((ULONGLONG) buffer[3] << 28) | ((ULONGLONG) buffer[4] << 19) | ((ULONGLONG) (checksum & 0xfe00) << 1) | (checksum & 0x01ff);
 		blocks[3] = (ULONG) (uBuffer >> 32);
 		blocks[4] = (ULONG) uBuffer;
 		blocks[0] = 0x907f0082; // RF/64, Biphase, [1-4], inverted

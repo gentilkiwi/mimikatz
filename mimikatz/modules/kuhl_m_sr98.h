@@ -20,8 +20,6 @@ NTSTATUS kuhl_m_sr98_nedap(int argc, wchar_t * argv[]);
 
 #define C_FIXED0	0x71
 #define C_FIXED1	0x40
-#define C_UNK0		0x00
-#define C_UNK1		0x00
 
 typedef struct _KUHL_M_SR98_RAW_BLOCK {
 	UCHAR toProg;
